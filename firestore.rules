@@ -1,0 +1,261 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isUser(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isTeacher() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher';
+    }
+
+    function isStudent() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'student';
+    }
+
+    function currentStudentId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId;
+    }
+
+    function ownsClass(classId) {
+      return isTeacher()
+        && get(/databases/$(database)/documents/classrooms/$(classId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsClassForAttendanceSession(classId) {
+      return signedIn()
+        && get(/databases/$(database)/documents/classrooms/$(classId)).data.ownerId == request.auth.uid;
+    }
+
+    function classAcceptsClientWrites(classId) {
+      return exists(/databases/$(database)/documents/classrooms/$(classId))
+        && get(/databases/$(database)/documents/classrooms/$(classId)).data.get('deleting', false) != true;
+    }
+
+    function enrolled(classId) {
+      return isStudent()
+        && (
+          (exists(/databases/$(database)/documents/classrooms/$(classId)/students/$(request.auth.uid))
+            && get(/databases/$(database)/documents/classrooms/$(classId)/students/$(request.auth.uid)).data.userId == request.auth.uid)
+          || (currentStudentId() is string
+            && exists(/databases/$(database)/documents/classrooms/$(classId)/students/$(currentStudentId()))
+            && get(/databases/$(database)/documents/classrooms/$(classId)/students/$(currentStudentId())).data.userId == request.auth.uid
+            && get(/databases/$(database)/documents/classrooms/$(classId)/students/$(currentStudentId())).data.studentId == currentStudentId()
+            && get(/databases/$(database)/documents/classrooms/$(classId)/students/$(currentStudentId())).data.status == 'allowed')
+        );
+    }
+
+    function canReadOwnAllowedRoster(studentId) {
+      return signedIn()
+        && isStudent()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['studentId'])
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId is string
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId != ''
+        && studentId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId
+        && resource.data.studentId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId
+        && resource.data.status == 'allowed';
+    }
+
+    function canJoinOwnAllowedRoster(classId, studentId) {
+      return isStudent()
+        && get(/databases/$(database)/documents/classrooms/$(classId)).data.get('deleting', false) != true
+        && currentStudentId() is string
+        && studentId == currentStudentId()
+        && resource.data.studentId == currentStudentId()
+        && resource.data.status == 'allowed'
+        && !resource.data.keys().hasAny(['userId'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.diff(resource.data).affectedKeys().hasAll(['userId'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userId', 'name'])
+        && getAfter(/databases/$(database)/documents/classrooms/$(classId)).data.studentCount
+          == get(/databases/$(database)/documents/classrooms/$(classId)).data.get('studentCount', 0) + 1
+        && getAfter(/databases/$(database)/documents/classrooms/$(classId)).data.studentCountMutation.action == 'join'
+        && getAfter(/databases/$(database)/documents/classrooms/$(classId)).data.studentCountMutation.rosterId == studentId
+        && getAfter(/databases/$(database)/documents/classrooms/$(classId)).data.studentCountMutation.userId == request.auth.uid;
+    }
+
+    function isValidStudentCountIncrease(classId) {
+      let mutation = request.resource.data.get('studentCountMutation', {});
+      let rosterPath = /databases/$(database)/documents/classrooms/$(classId)/students/$(mutation.rosterId);
+      return isStudent()
+        && resource.data.get('deleting', false) != true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentCount', 'studentCountMutation'])
+        && request.resource.data.studentCount == resource.data.get('studentCount', 0) + 1
+        && mutation.action == 'join'
+        && mutation.userId == request.auth.uid
+        && currentStudentId() is string
+        && mutation.rosterId == currentStudentId()
+        && exists(rosterPath)
+        && get(rosterPath).data.studentId == currentStudentId()
+        && get(rosterPath).data.status == 'allowed'
+        && !get(rosterPath).data.keys().hasAny(['userId'])
+        && existsAfter(rosterPath)
+        && getAfter(rosterPath).data.userId == request.auth.uid
+        && getAfter(rosterPath).data.studentId == currentStudentId()
+        && getAfter(rosterPath).data.status == 'allowed';
+    }
+
+    function isValidStudentCountDecrease(classId) {
+      let mutation = request.resource.data.get('studentCountMutation', {});
+      let rosterPath = /databases/$(database)/documents/classrooms/$(classId)/students/$(mutation.rosterId);
+      let roster = get(rosterPath).data;
+      return resource.data.get('deleting', false) != true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentCount', 'studentCountMutation'])
+        && resource.data.get('studentCount', 0) > 0
+        && request.resource.data.studentCount == resource.data.get('studentCount', 0) - 1
+        && mutation.action == 'remove'
+        && mutation.rosterId is string
+        && mutation.userId is string
+        && exists(rosterPath)
+        && roster.get('userId', null) == mutation.userId
+        && !existsAfter(rosterPath)
+        && getAfter(rosterPath) == null
+        && (
+          (ownsClass(classId) && request.resource.data.ownerId == resource.data.ownerId)
+          || (isStudent() && mutation.userId == request.auth.uid)
+        );
+    }
+
+    function canDeleteLinkedRoster(classId, studentUserId) {
+      let classPath = /databases/$(database)/documents/classrooms/$(classId);
+      let updatedClass = getAfter(classPath).data;
+      return resource.data.get('userId', null) is string
+        && updatedClass.studentCount == get(classPath).data.get('studentCount', 0) - 1
+        && updatedClass.studentCountMutation.action == 'remove'
+        && updatedClass.studentCountMutation.rosterId == studentUserId
+        && updatedClass.studentCountMutation.userId == resource.data.userId
+        && (
+          ownsClass(classId)
+          || (isStudent() && isUser(studentUserId) && resource.data.userId == request.auth.uid)
+        );
+    }
+
+    match /users/{userId} {
+      allow create: if isUser(userId)
+        && request.resource.data.role == 'student';
+      allow read: if isUser(userId);
+      allow update: if isUser(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.get('studentId', null)
+          == resource.data.get('studentId', null);
+      allow delete: if false;
+    }
+
+    match /{path=**}/students/{studentUserId} {
+      allow read: if isStudent()
+        && resource.data.userId == request.auth.uid;
+    }
+
+    match /classrooms/{classId} {
+      allow create: if isTeacher()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.studentCount == 0
+        && !request.resource.data.keys().hasAny(['studentCountMutation', 'deleting', 'deletionJobId']);
+      // Students must be able to find a class by its six-character join code
+      // before a membership document exists.
+      allow read: if signedIn()
+        && (isTeacher() || isStudent() || resource.data.ownerId == request.auth.uid
+            || enrolled(classId));
+      allow update: if isTeacher()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && resource.data.get('deleting', false) != true
+        && request.resource.data.get('deleting', false) != true
+        && request.resource.data.get('deletionJobId', null) == resource.data.get('deletionJobId', null)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleting', 'deletionJobId'])
+        && request.resource.data.get('studentCount', 0) == resource.data.get('studentCount', 0)
+        && request.resource.data.get('studentCountMutation', null) == resource.data.get('studentCountMutation', null);
+      allow update: if isValidStudentCountDecrease(classId);
+      allow update: if isValidStudentCountIncrease(classId);
+      allow delete: if false;
+
+      match /students/{studentUserId} {
+        allow get: if ownsClass(classId)
+          || (isStudent() && resource.data.userId == request.auth.uid)
+          || canReadOwnAllowedRoster(studentUserId);
+        allow list: if ownsClass(classId)
+          || (isStudent() && resource.data.userId == request.auth.uid)
+          || canReadOwnAllowedRoster(studentUserId);
+        allow create: if ownsClass(classId)
+          && classAcceptsClientWrites(classId)
+          && !request.resource.data.keys().hasAny(['userId']);
+        allow update: if (ownsClass(classId)
+            && classAcceptsClientWrites(classId)
+            && request.resource.data.get('userId', null) == resource.data.get('userId', null))
+          || canJoinOwnAllowedRoster(classId, studentUserId);
+        allow delete: if classAcceptsClientWrites(classId)
+          && ((ownsClass(classId)
+              && (resource.data.get('userId', null) == null
+                  || canDeleteLinkedRoster(classId, studentUserId)))
+            || (isStudent() && isUser(studentUserId)
+                && canDeleteLinkedRoster(classId, studentUserId)));
+      }
+    }
+
+    match /quizzes/{quizId} {
+      allow create: if isTeacher() && ownsClass(request.resource.data.classId)
+        && classAcceptsClientWrites(request.resource.data.classId)
+        && request.resource.data.teacherId == request.auth.uid;
+      allow read: if signedIn()
+        && (request.auth.uid == resource.data.teacherId
+            || enrolled(resource.data.classId));
+      allow update: if isTeacher()
+        && resource.data.teacherId == request.auth.uid
+        && ownsClass(resource.data.classId)
+        && classAcceptsClientWrites(resource.data.classId)
+        && request.resource.data.classId == resource.data.classId;
+      allow delete: if isTeacher()
+        && resource.data.teacherId == request.auth.uid
+        && ownsClass(resource.data.classId)
+        && classAcceptsClientWrites(resource.data.classId);
+    }
+
+    match /attendance_sessions/{sessionId} {
+      allow create: if ownsClassForAttendanceSession(request.resource.data.classId)
+        && classAcceptsClientWrites(request.resource.data.classId)
+        && request.resource.data.teacherId == request.auth.uid;
+      allow read: if signedIn()
+        && (ownsClass(resource.data.classId)
+            || request.auth.uid == resource.data.teacherId
+            || enrolled(resource.data.classId));
+      allow update: if isTeacher()
+        && resource.data.teacherId == request.auth.uid
+        && ownsClass(resource.data.classId)
+        && classAcceptsClientWrites(resource.data.classId)
+        && request.resource.data.classId == resource.data.classId;
+      allow delete: if isTeacher()
+        && resource.data.teacherId == request.auth.uid
+        && ownsClass(resource.data.classId)
+        && classAcceptsClientWrites(resource.data.classId);
+    }
+
+    match /attendance_records/{recordId} {
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
+      allow read: if signedIn()
+        && resource.data.sessionId != null
+        && get(/databases/$(database)/documents/attendance_sessions/$(resource.data.sessionId)).data.teacherId == request.auth.uid;
+      allow write: if false;
+    }
+
+    // Rejected location attempts are retained separately and are backend-only.
+    // They are never final attendance records and cannot replace an accepted record.
+    match /attendance_attempts/{attemptId} {
+      allow read: if signedIn() && ownsClass(resource.data.classId);
+      allow write: if false;
+    }
+
+    match /class_deletion_jobs/{jobId} {
+      allow read: if isTeacher() && resource.data.ownerUid == request.auth.uid;
+      allow write: if false;
+    }
+  }
+}

@@ -1,0 +1,10 @@
+name = "classtrack-worker"
+main = "src/index.ts"
+compatibility_date = "2026-10-03"
+workers_dev = true
+
+[vars]
+FIREBASE_PROJECT_ID = "classtrack-25a36"
+
+# No private key or service-account credential belongs in this file.
+# Add future secrets with: wrangler secret put SECRET_NAME
