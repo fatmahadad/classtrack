@@ -45,3 +45,49 @@ String userFacingError(
       return fallback;
   }
 }
+
+/// The four attendance outcomes the brief requires to read differently, plus
+/// the two other rejections the attendance Worker can return.
+const attendanceAcceptedMessage = 'You are marked present for this session.';
+const attendanceOutsideAreaMessage =
+    'You are outside the attendance area. Move closer to your teacher and try again.';
+const attendanceExpiredMessage =
+    'This session has expired. Ask your teacher to start a new one.';
+const attendanceAlreadyRecordedMessage =
+    'Your attendance has already been recorded for this session.';
+const attendanceNotEnrolledMessage =
+    'You are not enrolled in this class. Ask your teacher to add you.';
+const attendanceSignInMessage =
+    'Your session has ended. Sign in again and punch in once more.';
+const attendanceLocationMessage =
+    'Your location could not be verified. Turn on location and try again.';
+const attendanceNotRecordedMessage =
+    'Attendance was not recorded. Check your connection and try again.';
+
+/// User-facing text for a rejected attendance call.
+///
+/// [code] is the typed error code the Worker returns in the `error` field of
+/// its JSON body (see worker/src/errors.ts), and [serverMessage] is the
+/// `message` field it returns with it. The Worker uses `permission-denied` for
+/// both an out-of-area attempt and a student who is not enrolled, so those two
+/// are told apart by the message the Worker sends with the code.
+String attendanceRejectionMessage({String? code, String? serverMessage}) {
+  final message = (serverMessage ?? '').toLowerCase();
+  switch (code) {
+    case 'already-recorded':
+    case 'already-exists':
+      return attendanceAlreadyRecordedMessage;
+    case 'deadline-exceeded':
+      return attendanceExpiredMessage;
+    case 'permission-denied':
+      if (message.contains('outside')) return attendanceOutsideAreaMessage;
+      if (message.contains('not enrolled')) return attendanceNotEnrolledMessage;
+      return attendanceNotRecordedMessage;
+    case 'unauthenticated':
+      return attendanceSignInMessage;
+    case 'invalid-argument':
+      return attendanceLocationMessage;
+    default:
+      return attendanceNotRecordedMessage;
+  }
+}

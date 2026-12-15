@@ -828,9 +828,7 @@ class StudentRepository {
     final data = jsonDecode(response.body);
     if (_isDuplicateAttendanceError(data)) return _alreadyRecordedOutcome();
     if (response.statusCode == 409) return _outcome(data);
-    final message = data is Map ? data['message'] as String? : null;
-
-    throw Exception(message ?? 'Attendance could not be submitted.');
+    throw _rejected(data, 'Attendance could not be submitted.');
   }
 
   Future<StudentAttendanceOutcome> submitQuiz({
@@ -871,8 +869,7 @@ class StudentRepository {
     if (response.statusCode == 200 || response.statusCode == 409) {
       return _outcome(data);
     }
-    final message = data is Map ? data['message'] as String? : null;
-    throw Exception(message ?? 'Could not submit your quiz. Please try again.');
+    throw _rejected(data, 'Could not submit your quiz. Please try again.');
   }
 
   StudentAttendanceOutcome _outcome(Object? data) {
@@ -896,6 +893,14 @@ class StudentRepository {
     );
   }
 
+  AttendanceSubmissionException _rejected(Object? data, String fallback) {
+    final body = data is Map ? data : const <String, dynamic>{};
+    return AttendanceSubmissionException(
+      code: body['error']?.toString(),
+      message: body['message']?.toString() ?? fallback,
+    );
+  }
+
   bool _isDuplicateAttendanceError(Object? data) {
     if (data is! Map) return false;
     final error = data['error']?.toString().toLowerCase();
@@ -910,4 +915,20 @@ class StudentRepository {
         status: 'already-recorded',
         message: 'Your attendance has already been recorded for this session.',
       );
+}
+
+/// A rejected attendance call, carrying the Worker's typed error code so the
+/// screen can show the message that belongs to that outcome.
+///
+/// The attendance Worker is called over HTTP, not through a callable function,
+/// so its `{"error": ..., "message": ...}` body is the only place the code
+/// survives. Throwing this instead of a bare Exception keeps it.
+class AttendanceSubmissionException implements Exception {
+  const AttendanceSubmissionException({this.code, required this.message});
+
+  final String? code;
+  final String message;
+
+  @override
+  String toString() => message;
 }

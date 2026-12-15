@@ -14,6 +14,7 @@ import '../../models/teacher_models.dart';
 import '../../services/student_repository.dart';
 import '../../providers/student_attendance_provider.dart';
 import '../../core/utils/assignment_quiz_validator.dart';
+import '../../core/utils/user_facing_error.dart';
 import '../../widgets/app_states.dart';
 import '../../widgets/class_track_widgets.dart';
 
@@ -251,6 +252,12 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
       outcome = await context
           .read<StudentAttendanceProvider>()
           .submitPunchIn(widget.sessionId);
+    } on AttendanceSubmissionException catch (error) {
+      outcome = StudentAttendanceOutcome(
+        status: 'rejected',
+        message: attendanceRejectionMessage(
+            code: error.code, serverMessage: error.message),
+      );
     } on FirebaseFunctionsException catch (error) {
       outcome = StudentAttendanceOutcome(
         status: 'rejected',
@@ -327,6 +334,14 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
           _quizStarted = false;
           _outcome = outcome;
         });
+      }
+    } on AttendanceSubmissionException catch (error) {
+      if (mounted) {
+        setState(() => _outcome = StudentAttendanceOutcome(
+              status: 'rejected',
+              message: attendanceRejectionMessage(
+                  code: error.code, serverMessage: error.message),
+            ));
       }
     } on Exception catch (error) {
       if (mounted) {
@@ -677,7 +692,7 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
     final color = present ? AppConstants.success : AppConstants.error;
     final isQuiz = data.session.mode == SessionMode.quiz;
     final message = result.message ??
-        (present ? 'Attendance recorded.' : 'Attendance was rejected.');
+        (present ? attendanceAcceptedMessage : 'Attendance was rejected.');
     return Scaffold(
       appBar: AppBar(title: const Text('Attendance Result')),
       body: SafeArea(
