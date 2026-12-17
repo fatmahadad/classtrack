@@ -29,6 +29,7 @@ class FakeAttendanceRepository extends StudentRepository {
 
   @override
   Future<StudentAttendanceOutcome> submitQuiz({
+    bool expired = false,
     required String sessionId,
     required List<Object?> answers,
     required Position position,

@@ -14,12 +14,35 @@ type Location = { latitude: number; longitude: number; accuracyMeters: number };
 type AttendanceFirestore = Pick<FirestoreRestClient, "getDocument" | "createDocumentIfClassOpen">
   & Partial<Pick<FirestoreRestClient, "createRejectedAttemptIfClassOpen">>;
 
+/**
+ * How long after the deadline a submission is still accepted.
+ *
+ * The student's countdown reaches zero as the session closes, so the request
+ * that carries the answers always races the deadline. A submission that
+ * arrives inside this window is accepted only when the quiz was opened before
+ * the session expired (see the quiz_attempts check below), so it cannot be
+ * used to start a quiz late.
+ */
+export const LATE_SUBMISSION_GRACE_MS = 60_000;
+
 export async function submitQuizAttendance(
   input: SubmitQuizAttendanceInput,
   uid: string,
   firestore: AttendanceFirestore,
   now = new Date(),
-): Promise<{ status: "present" | "already-recorded"; distanceMeters: number; score: number | null; scoreTotal: number; needsGrading: boolean }> {
+): Promise<{
+  status: "present" | "already-recorded";
+  distanceMeters: number;
+  score: number | null;
+  scoreTotal: number;
+  autoScore: number;
+  autoTotal: number;
+  writtenTotal: number;
+  writtenScore: number | null;
+  needsGrading: boolean;
+  answeredCount: number;
+  expired: boolean;
+}> {
   if (!uid) throw new WorkerHttpError("unauthenticated", "Sign in again to submit your attendance.");
   const sessionId = validateSessionId(input.sessionId);
   const location = validateLocation(input);
@@ -30,9 +53,27 @@ export async function submitQuizAttendance(
     throw new WorkerHttpError("not-found", "This attendance session could not be found.");
   }
   const expiresAt = session.expiresAt;
-  if (session.closed || !(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime()) ||
-      expiresAt.getTime() <= now.getTime()) {
-    throw new WorkerHttpError("deadline-exceeded", "This attendance session has expired.");
+  const readableExpiry = expiresAt instanceof Date && !Number.isNaN(expiresAt.getTime());
+  const deadlinePassed = session.closed || !readableExpiry || (expiresAt as Date).getTime() <= now.getTime();
+  let lateSubmission = false;
+  if (deadlinePassed) {
+    const withinGrace = !session.closed && readableExpiry &&
+      now.getTime() <= (expiresAt as Date).getTime() + LATE_SUBMISSION_GRACE_MS;
+    if (!withinGrace) {
+      throw new WorkerHttpError("deadline-exceeded", "This attendance session has expired.");
+    }
+    const attempt = await firestore.getDocument(
+      buildDocumentPath("quiz_attempts", `${sessionId}_${uid}`),
+    );
+    const openedAt = attempt?.openedAt;
+    const openedInTime = !!attempt && attempt.userId === uid &&
+      attempt.sessionId === sessionId && openedAt instanceof Date &&
+      !Number.isNaN(openedAt.getTime()) &&
+      openedAt.getTime() < (expiresAt as Date).getTime();
+    if (!openedInTime) {
+      throw new WorkerHttpError("deadline-exceeded", "This attendance session has expired.");
+    }
+    lateSubmission = true;
   }
   if (session.mode !== "quiz" || typeof session.quizId !== "string" || !session.quizId) {
     throw new WorkerHttpError("failed-precondition", "This session is not a quiz.");
@@ -63,26 +104,25 @@ export async function submitQuizAttendance(
 
   const quiz = await firestore.getDocument(buildDocumentPath("quizzes", session.quizId));
   const questions = quiz?.questions;
-  if (!quiz || !Array.isArray(questions) || questions.length === 0 ||
-      (typeof quiz.classId === "string" && quiz.classId !== session.classId)) {
+  if (!quiz || !Array.isArray(questions) || questions.length === 0) {
     throw new WorkerHttpError("failed-precondition", "The quiz is unavailable.");
   }
-  const assignmentQuiz = session.assignmentQuiz === true;
-  if (assignmentQuiz && (quiz.format !== "assignment-five-mcq" ||
-      !isFiveMultipleChoiceQuestions(questions))) {
-    throw new WorkerHttpError(
-      "failed-precondition",
-      "This assignment quiz must contain exactly five multiple-choice questions.",
-    );
+  if (typeof quiz.classId === "string" && quiz.classId !== session.classId) {
+    throw new WorkerHttpError("failed-precondition", "The quiz is unavailable.");
   }
-  const answers = validateAnswers(submittedAnswers, questions);
-  if (assignmentQuiz && (answers.length !== 5 ||
-      answers.some((answer) => typeof answer !== "number" ||
-        !Number.isInteger(answer) || answer < 0 || answer > 3))) {
-    throw new WorkerHttpError("invalid-argument", "Answer all five quiz questions before submitting.");
+  if (!isValidQuizQuestions(questions)) {
+    throw new WorkerHttpError("failed-precondition", "The quiz questions are unavailable.");
   }
-  const score = autoGradeQuiz(questions, answers);
-  const needsGrading = false;
+  const answers = validateAnswers(submittedAnswers, questions, lateSubmission);
+  const answeredCount = answers.filter((answer) => answer !== null).length;
+  // Multiple choice and true/false are graded here and count immediately.
+  // A written answer cannot be auto-graded, so it is stored with a null mark
+  // and the submission waits for the teacher; it never counts as wrong.
+  const autoTotal = questions.filter((question) => questionType(question) !== "definition").length;
+  const writtenTotal = questions.length - autoTotal;
+  const autoScore = autoScoreOf(questions, answers);
+  const needsGrading = writtenTotal > 0;
+  const score = autoScore;
 
   const distanceMeters = distance(location.latitude, location.longitude,
     session.latitude, session.longitude);
@@ -136,19 +176,33 @@ export async function submitQuizAttendance(
       mode: session.mode,
       status: "present",
       distanceMeters,
-      score: needsGrading ? null : score,
+      score,
       scoreTotal: questions.length,
+      autoScore,
+      autoTotal,
+      writtenTotal,
+      writtenScore: null,
       needsGrading,
       answers,
+      answeredCount,
+      expired: lateSubmission,
     }, ["submittedAt"]);
   } catch (error) {
     if (error instanceof Error && "isCreateIfAbsentConflict" in error &&
         (error as { isCreateIfAbsentConflict?: unknown }).isCreateIfAbsentConflict === true) {
-      return { status: "already-recorded", distanceMeters, score: null, scoreTotal: questions.length, needsGrading };
+      return {
+        status: "already-recorded", distanceMeters, score: null,
+        scoreTotal: questions.length, autoScore, autoTotal, writtenTotal,
+        writtenScore: null, needsGrading, answeredCount, expired: lateSubmission,
+      };
     }
     throw error;
   }
-  return { status: "present", distanceMeters, score: needsGrading ? null : score, scoreTotal: questions.length, needsGrading };
+  return {
+    status: "present", distanceMeters, score,
+    scoreTotal: questions.length, autoScore, autoTotal, writtenTotal,
+    writtenScore: null, needsGrading, answeredCount, expired: lateSubmission,
+  };
 }
 
 
@@ -171,11 +225,29 @@ function validateLocation(input: SubmitQuizAttendanceInput): Location {
   return { latitude, longitude, accuracyMeters };
 }
 
-function validateAnswers(value: unknown, questions: unknown[]): unknown[] {
+/**
+ * Validates the submitted answers against the quiz.
+ *
+ * A submission that arrives before the deadline must answer every question.
+ * A late submission (the countdown ran out) may leave questions unanswered -
+ * those are stored as null and score nothing - but it must carry at least one
+ * answer, otherwise there is nothing to record.
+ */
+function validateAnswers(
+  value: unknown,
+  questions: unknown[],
+  allowPartial: boolean,
+): (number | boolean | string | null)[] {
   if (!Array.isArray(value) || value.length !== questions.length) {
     throw new WorkerHttpError("invalid-argument", "Answer every quiz question before submitting.");
   }
-  return value.map((answer, index) => {
+  const answers = value.map((answer, index) => {
+    if (answer === null || answer === undefined) {
+      if (!allowPartial) {
+        throw new WorkerHttpError("invalid-argument", "Answer every quiz question before submitting.");
+      }
+      return null;
+    }
     const type = questionType(questions[index]);
     if (type === "multipleChoice") {
       const options = (questions[index] as Record<string, unknown>).options;
@@ -183,7 +255,7 @@ function validateAnswers(value: unknown, questions: unknown[]): unknown[] {
           !Array.isArray(options) || (answer as number) >= options.length) {
         throw new WorkerHttpError("invalid-argument", "Choose a valid option for each question.");
       }
-      return answer;
+      return answer as number;
     }
     if (type === "trueFalse") {
       if (typeof answer !== "boolean") {
@@ -196,20 +268,48 @@ function validateAnswers(value: unknown, questions: unknown[]): unknown[] {
     }
     return answer.trim();
   });
+  if (allowPartial && answers.every((answer) => answer === null)) {
+    throw new WorkerHttpError("invalid-argument", "No answers were submitted before the time ran out.");
+  }
+  return answers;
 }
 
-function isFiveMultipleChoiceQuestions(questions: unknown[]): boolean {
-  return questions.length === 5 && questions.every((question) => {
+/**
+ * A quiz is valid when it has at least one question and every question is
+ * complete for its own type. Question count and mix are the teacher's choice;
+ * the assignment format only defaults to five multiple-choice questions.
+ */
+function isValidQuizQuestions(questions: unknown[]): boolean {
+  if (questions.length === 0) return false;
+  return questions.every((question) => {
     if (!question || typeof question !== "object") return false;
     const value = question as Record<string, unknown>;
-    const options = value.options;
-    return (value.type === undefined || value.type === "multipleChoice") &&
-      typeof value.question === "string" && value.question.trim() !== "" &&
-      Array.isArray(options) && options.length === 4 &&
-      options.every((option) => typeof option === "string" && option.trim() !== "") &&
-      Number.isInteger(value.correctIndex) &&
-      (value.correctIndex as number) >= 0 && (value.correctIndex as number) < 4;
+    const type = value.type === undefined ? "multipleChoice" : value.type;
+    if (type === "multipleChoice") {
+      const options = value.options;
+      return Array.isArray(options) && options.length >= 2 &&
+        options.every((option) => typeof option === "string" && option.trim() !== "") &&
+        Number.isInteger(value.correctIndex) &&
+        (value.correctIndex as number) >= 0 &&
+        (value.correctIndex as number) < options.length;
+    }
+    if (type === "trueFalse") {
+      return value.correctAnswer === true || value.correctAnswer === false ||
+        value.correctAnswer === "true" || value.correctAnswer === "false";
+    }
+    if (type === "definition") {
+      return typeof value.correctAnswer === "string" && value.correctAnswer.trim() !== "";
+    }
+    return false;
   });
+}
+
+/** Points from the questions that can be graded without a teacher. */
+function autoScoreOf(questions: unknown[], answers: (number | boolean | string | null)[]): number {
+  return questions.reduce<number>((score, question, index) => {
+    if (questionType(question) === "definition") return score;
+    return score + autoGradeQuiz([question], [answers[index]]);
+  }, 0);
 }
 
 function questionType(value: unknown): "multipleChoice" | "trueFalse" | "definition" {

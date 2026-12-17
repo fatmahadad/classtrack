@@ -17,6 +17,7 @@ import '../../core/utils/assignment_quiz_validator.dart';
 import '../../core/utils/user_facing_error.dart';
 import '../../widgets/app_states.dart';
 import '../../widgets/class_track_widgets.dart';
+import '../../widgets/quiz_question_view.dart';
 
 class _AttendancePageData {
   const _AttendancePageData(this.session, this.questions, this.serverOffset);
@@ -52,13 +53,16 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
   bool _autoSubmitted = false;
   bool _initialized = false;
   bool _quizStarted = false;
-  bool _assignmentQuiz = false;
   List<QuizQuestion> _loadedQuestions = const [];
 
   /// How long the punch-in button shows its result colour before the result
   /// screen replaces it. Long enough to see the animation, short enough not to
   /// feel like a delay.
   static const _resultRevealDelay = Duration(milliseconds: 700);
+
+  /// Seconds left when the quiz submits itself, so the request lands inside
+  /// the session instead of racing its deadline.
+  static const _submitMarginSeconds = 3;
 
   /// Colour state of the punch-in button while the attempt is in flight.
   PunchInButtonState _buttonState = PunchInButtonState.idle;
@@ -87,7 +91,6 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
     final session = loaded[0] as AttendanceSession;
     final serverOffset = loaded[1] as Duration;
     var questions = const <QuizQuestion>[];
-    _assignmentQuiz = session.assignmentQuiz;
     if (session.mode == SessionMode.quiz) {
       final previous = await repository.getQuizSubmission(session.id);
       if (previous != null) {
@@ -220,7 +223,9 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
           .inSeconds;
       setState(() => _secondsRemaining =
           remaining.clamp(0, session.durationMinutes * 60).toInt());
-      if (_secondsRemaining == 0) _expire(session);
+      // Submit while the session is still open: the request needs a moment to
+      // land, and a submission that arrives after the deadline is refused.
+      if (_secondsRemaining <= _submitMarginSeconds) _expire(session);
     });
   }
 
@@ -284,21 +289,25 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
     });
   }
 
+  /// Submits the quiz.
+  ///
+  /// A submission made while the quiz is running must answer every question.
+  /// When the countdown runs out the answers given so far are submitted and
+  /// only those count, so a student is not left with nothing recorded.
   Future<void> _submitQuiz({bool autoSubmit = false}) async {
     if (_submitting || _outcome != null) return;
-    if (!autoSubmit && _answers.any((answer) => answer == null)) return;
-    if (_assignmentQuiz &&
-        !areAllAssignmentQuizAnswersSelected(_loadedQuestions, _answers)) {
-      _showMessage('Answer all five questions before submitting.');
+    if (!autoSubmit && !hasEveryAnswer(_loadedQuestions, _answers)) {
+      _showMessage('Answer every question before submitting.');
       return;
     }
-    if (autoSubmit && _answers.any((answer) => answer == null)) {
+    if (autoSubmit && answeredCount(_loadedQuestions, _answers) == 0) {
       _timer?.cancel();
       setState(() {
         _quizStarted = false;
         _outcome = const StudentAttendanceOutcome(
           status: 'rejected',
-          message: 'Time expired before all five answers were completed.',
+          message: 'Time ran out before any answer was given, so nothing was '
+              'recorded.',
         );
       });
       return;
@@ -328,7 +337,7 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
     try {
       final outcome = await context
           .read<StudentAttendanceProvider>()
-          .submitQuiz(widget.sessionId, _answers);
+          .submitQuiz(widget.sessionId, _answers, expired: autoSubmit);
       if (mounted) {
         setState(() {
           _quizStarted = false;
@@ -547,22 +556,18 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
 
   Widget _quizScreen(_AttendancePageData data) {
     final total = data.questions.length;
-    final answered = _answers.where((answer) => answer != null).length;
-    final color =
-        _secondsRemaining <= 30 ? AppConstants.error : AppConstants.primary;
+    final answered = answeredCount(data.questions, _answers);
+    final last = _page == total - 1;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Quiz Attendance'),
+        title: const Text('Quiz'),
         actions: [
           Padding(
-            padding: const EdgeInsetsDirectional.only(end: 16),
+            padding: const EdgeInsetsDirectional.only(end: 14),
             child: Center(
-              child: Text(
-                _clockText(_secondsRemaining),
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: color,
-                ),
+              child: QuizCountdownPill(
+                seconds: _secondsRemaining,
+                urgent: _secondsRemaining <= 30,
               ),
             ),
           ),
@@ -570,34 +575,22 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
       ),
       body: SafeArea(
         child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
-            child: Column(children: [
-              _SessionInfoCard(session: data.session, compact: true),
-              const SizedBox(height: 13),
-              Row(children: [
-                Expanded(
-                  child: Text('Question ${_page + 1} of $total',
-                      style: const TextStyle(fontWeight: FontWeight.w700)),
-                ),
-                Text('$answered/$total answered',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: Theme.of(context).hintColor)),
-              ]),
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: answered / total),
-            ]),
+          QuizProgressBar(
+            total: total,
+            current: _page,
+            answered: answered,
+            answers: _answers,
+            onSelect: _selectQuestion,
           ),
           Expanded(
             child: PageView.builder(
               controller: _pageController,
               physics: const NeverScrollableScrollPhysics(),
-              itemCount: data.questions.length,
+              itemCount: total,
               onPageChanged: (index) => setState(() => _page = index),
-              itemBuilder: (context, index) => _QuestionPage(
+              itemBuilder: (context, index) => QuizQuestionView(
                 number: index + 1,
+                total: total,
                 question: data.questions[index],
                 answer: _answers[index],
                 definitionController: _definitionAnswers[index],
@@ -605,80 +598,14 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 18, 14),
-            child: Column(children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(total, (index) {
-                  final selected = index == _page;
-                  final done = _answers[index] != null;
-                  return InkWell(
-                    onTap: () => _selectQuestion(index),
-                    customBorder: const CircleBorder(),
-                    child: Padding(
-                      padding: const EdgeInsets.all(7),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        width: selected ? 13 : 11,
-                        height: selected ? 13 : 11,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: done
-                              ? AppConstants.success
-                              : selected
-                                  ? AppConstants.primary
-                                  : Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerHighest,
-                          border: selected
-                              ? Border.all(
-                                  color: AppConstants.primary
-                                      .withValues(alpha: .35),
-                                  width: 3,
-                                )
-                              : null,
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-              ),
-              const SizedBox(height: 8),
-              Row(children: [
-                OutlinedButton.icon(
-                  onPressed:
-                      _page == 0 ? null : () => _selectQuestion(_page - 1),
-                  icon: const Icon(Icons.arrow_back),
-                  label: const Text('Previous'),
-                ),
-                const Spacer(),
-                if (_page < total - 1)
-                  FilledButton.icon(
-                    onPressed: () => _selectQuestion(_page + 1),
-                    iconAlignment: IconAlignment.end,
-                    icon: const Icon(Icons.arrow_forward),
-                    label: const Text('Next'),
-                  )
-                else
-                  FilledButton.icon(
-                    onPressed: answered == total && !_submitting
-                        ? () => _submitQuiz()
-                        : null,
-                    icon: _submitting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.send),
-                    label: const Text('Submit'),
-                  ),
-              ]),
-            ]),
+          QuizFooterBar(
+            last: last,
+            submitting: _submitting,
+            answered: answered,
+            total: total,
+            onPrevious: _page == 0 ? null : () => _selectQuestion(_page - 1),
+            onNext: last ? null : () => _selectQuestion(_page + 1),
+            onSubmit: answered == total && !_submitting ? _submitQuiz : null,
           ),
         ]),
       ),
@@ -794,9 +721,6 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen>
     );
   }
 
-  String _clockText(int seconds) =>
-      '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
-      '${(seconds % 60).toString().padLeft(2, '0')}';
 }
 
 class _SessionInfoCard extends StatelessWidget {
@@ -858,72 +782,6 @@ class _SessionCountdown extends StatelessWidget {
                 fontWeight: FontWeight.w800,
               )),
         ]),
-      ),
-    );
-  }
-}
-
-class _QuestionPage extends StatelessWidget {
-  const _QuestionPage({
-    required this.number,
-    required this.question,
-    required this.answer,
-    required this.definitionController,
-    required this.onAnswer,
-  });
-  final int number;
-  final QuizQuestion question;
-  final Object? answer;
-  final TextEditingController definitionController;
-  final ValueChanged<Object?> onAnswer;
-
-  @override
-  Widget build(BuildContext context) {
-    final Widget answerInput = switch (question.type) {
-      QuizQuestionType.multipleChoice => RadioGroup<int>(
-          groupValue: answer as int?,
-          onChanged: (value) {
-            if (value != null) onAnswer(value);
-          },
-          child: Column(children: [
-            for (var index = 0; index < question.options.length; index++)
-              OptionTile(
-                index: index,
-                text: question.options[index],
-                selected: answer == index,
-                onTap: () => onAnswer(index),
-              ),
-          ]),
-        ),
-      QuizQuestionType.trueFalse => RadioGroup<bool>(
-          groupValue: answer as bool?,
-          onChanged: (value) {
-            if (value != null) onAnswer(value);
-          },
-          child: const Column(children: [
-            ListTile(title: Text('True'), leading: Radio<bool>(value: true)),
-            ListTile(title: Text('False'), leading: Radio<bool>(value: false)),
-          ]),
-        ),
-      QuizQuestionType.definition => TextFormField(
-          controller: definitionController,
-          minLines: 4,
-          maxLines: 8,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            labelText: 'Your answer',
-            alignLabelWithHint: true,
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (value) => onAnswer(value.trim().isEmpty ? null : value),
-        ),
-    };
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
-      child: QuestionCard(
-        number: number,
-        question: question.question,
-        child: answerInput,
       ),
     );
   }

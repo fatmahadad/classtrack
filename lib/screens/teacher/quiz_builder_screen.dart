@@ -99,9 +99,8 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
                 },
               ))
           .toList();
-      if (widget.assignmentFormat && !isValidAssignmentQuiz(questions)) {
-        throw Exception(
-            'Assignment quizzes require exactly five complete multiple-choice questions.');
+      if (!isValidQuiz(questions)) {
+        throw Exception('Complete every question before saving the quiz.');
       }
       final id = await context.read<TeacherRepository>().saveQuiz(
             classId: widget.classId,
@@ -130,12 +129,11 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
         title: const Text('Quiz Builder'),
         actions: [
           Center(child: Text('${_index + 1}/$count')),
-          if (!widget.assignmentFormat)
-            IconButton(
-              tooltip: 'Remove question',
-              onPressed: count == 1 || _saving ? null : _removeCurrent,
-              icon: const Icon(Icons.delete_outline),
-            ),
+          IconButton(
+            tooltip: 'Remove question',
+            onPressed: count == 1 || _saving ? null : _removeCurrent,
+            icon: const Icon(Icons.delete_outline),
+          ),
           const SizedBox(width: 8),
         ],
       ),
@@ -186,13 +184,12 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
               child: const Text('Previous'),
             ),
           if (_index > 0) const SizedBox(width: 10),
-          if (!widget.assignmentFormat)
-            Expanded(
-                child: OutlinedButton.icon(
-              onPressed: _saving ? null : _addQuestion,
-              icon: const Icon(Icons.add),
-              label: const Text('Add question'),
-            )),
+          Expanded(
+              child: OutlinedButton.icon(
+            onPressed: _saving ? null : _addQuestion,
+            icon: const Icon(Icons.add),
+            label: const Text('Add question'),
+          )),
           const SizedBox(width: 10),
           Expanded(
               child: _index < count - 1
@@ -225,9 +222,16 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
           Text('Question ${page + 1}',
               style: Theme.of(context).textTheme.titleLarge),
           if (widget.assignmentFormat)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text('Assignment format: five multiple-choice questions.'),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'Assignment format starts with five multiple-choice questions. '
+                'Add more questions or change any question type.',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: Theme.of(context).hintColor),
+              ),
             ),
           const SizedBox(height: 14),
           TextFormField(
@@ -245,8 +249,7 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 16),
-          if (!widget.assignmentFormat)
-            DropdownButtonFormField<QuizQuestionType>(
+          DropdownButtonFormField<QuizQuestionType>(
               initialValue: draft.type,
               decoration: const InputDecoration(labelText: 'Question type'),
               items: const [
@@ -260,9 +263,9 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
                     value: QuizQuestionType.definition,
                     child: Text('Definition (teacher graded)')),
               ],
-              onChanged: (value) =>
-                  setState(() => draft.type = value ?? draft.type),
-            ),
+            onChanged: (value) =>
+                setState(() => draft.type = value ?? draft.type),
+          ),
           const SizedBox(height: 18),
           if (draft.type == QuizQuestionType.multipleChoice)
             _multipleChoiceForm(draft),
@@ -325,7 +328,9 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-              'Written answers are graded automatically against this reference. Add accepted alternatives separated by |.'),
+              'Written answers are marked by you on the session results screen. '
+              'The reference below is kept for your marking; add accepted '
+              'alternatives separated by |.'),
           const SizedBox(height: 12),
           TextFormField(
             controller: draft.referenceAnswer,
@@ -334,7 +339,7 @@ class _QuizBuilderScreenState extends State<QuizBuilderScreen> {
             decoration: const InputDecoration(
               labelText: 'Reference answer and accepted alternatives',
               helperText:
-                  'Use | between equivalent answers. The system accepts close wording and small spelling variations.',
+                  'Use | between equivalent answers you would accept.',
               border: OutlineInputBorder(),
             ),
           ),

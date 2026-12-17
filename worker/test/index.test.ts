@@ -279,7 +279,7 @@ describe("ClassTrack Worker routes", () => {
               return { userId: "firebase-user", studentId: "S1" };
             }
             if (path === "quizzes/quiz-1") return {
-              classId: "class-1", questions: [{ type: "definition" }],
+              classId: "class-1", questions: [{ type: "definition", correctAnswer: "reference" }],
             };
             return null;
           },
@@ -339,7 +339,9 @@ describe("ClassTrack Worker routes", () => {
             if (path === "classrooms/class-1/students/S1") return {
               userId: "firebase-user", studentId: "S1",
             };
-            if (path === "quizzes/quiz-1") return { questions: [{ question: "Q" }] };
+            if (path === "quizzes/quiz-1") return {
+              questions: [{ question: "Q", options: ["A", "B"], correctIndex: 0 }],
+            };
             return null;
           },
           createDocumentIfClassOpen: async (classId) => {
@@ -402,7 +404,9 @@ describe("ClassTrack Worker routes", () => {
             if (path === "attendance_sessions/session-1") return {
               classId: "class-1", mode: "quiz", teacherId: "teacher-1", quizId: "quiz-1",
             };
-            if (path === "quizzes/quiz-1") return { questions: [{}] };
+            if (path === "quizzes/quiz-1") return {
+              questions: [{ type: "definition", correctAnswer: "reference" }],
+            };
             if (path === "attendance_records/session-1_student-1") return {
               sessionId: "session-1", userId: "student-1", needsGrading: true,
             };
@@ -517,7 +521,7 @@ describe("ClassTrack Worker routes", () => {
     expect(record?.updateTime).toBe("record-version-2");
   });
 
-  it("supports variable question counts and automatically grades written answers", async () => {
+  it("supports variable question counts and leaves written answers for the teacher", async () => {
     let record: Record<string, unknown> = {};
     const response = await fetchWithDependencies(
       request("/api/submitQuizAttendance", {
@@ -554,18 +558,20 @@ describe("ClassTrack Worker routes", () => {
     );
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
-      status: "present", score: 2, scoreTotal: 3, needsGrading: false,
+      status: "present", score: 2, scoreTotal: 3, autoScore: 2, autoTotal: 2,
+      writtenTotal: 1, writtenScore: null, needsGrading: true,
     });
     expect(record).toMatchObject({
-      score: 2, scoreTotal: 3, needsGrading: false,
+      score: 2, scoreTotal: 3, autoScore: 2, writtenTotal: 1, writtenScore: null,
+      needsGrading: true,
       answers: [1, true, "A written definition"],
     });
   });
 
-  it("lets the owning teacher grade a pending written quiz submission", async () => {
+  it("lets the owning teacher mark the written part of a submission", async () => {
     let updated: Record<string, unknown> = {};
     const response = await fetchWithDependencies(
-      request("/api/gradeQuiz", { sessionId: "session-1", studentUid: "student-1", score: 2 }),
+      request("/api/gradeQuiz", { sessionId: "session-1", studentUid: "student-1", score: 1 }),
       env,
       {
         verifyFirebaseIdToken: async () => ({ ...claims, userId: "teacher-1" }),
@@ -575,9 +581,12 @@ describe("ClassTrack Worker routes", () => {
             if (path === "attendance_sessions/session-1") {
               return { classId: "class-1", mode: "quiz", teacherId: "teacher-1", quizId: "quiz-1" };
             }
-            if (path === "quizzes/quiz-1") return { questions: [{}, {}, {}] };
+            if (path === "quizzes/quiz-1") return { questions: [
+              { type: "multipleChoice", options: ["A", "B"], correctIndex: 0 },
+              { type: "definition", correctAnswer: "reference" },
+            ] };
             if (path === "attendance_records/session-1_student-1") return {
-              sessionId: "session-1", userId: "student-1", needsGrading: true,
+              sessionId: "session-1", userId: "student-1", needsGrading: true, autoScore: 1,
             };
             return null;
           },
@@ -587,11 +596,15 @@ describe("ClassTrack Worker routes", () => {
       },
     );
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ status: "graded", score: 2, scoreTotal: 3 });
-    expect(updated).toMatchObject({ score: 2, scoreTotal: 3, needsGrading: false, graded: true });
+    await expect(response.json()).resolves.toMatchObject({
+      status: "graded", score: 2, scoreTotal: 2, autoScore: 1, writtenScore: 1,
+    });
+    expect(updated).toMatchObject({
+      score: 2, scoreTotal: 2, writtenScore: 1, needsGrading: false, graded: true,
+    });
   });
 
-  it("auto-grades a pending written quiz without asking the teacher to enter a score", async () => {
+  it("refuses to grade a written answer without a mark from the teacher", async () => {
     let updated: Record<string, unknown> = {};
     const response = await fetchWithDependencies(
       request("/api/gradeQuiz", { sessionId: "session-1", studentUid: "student-1" }),
@@ -618,9 +631,9 @@ describe("ClassTrack Worker routes", () => {
         },
       },
     );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ status: "graded", score: 1, scoreTotal: 1 });
-    expect(updated).toMatchObject({ score: 1, scoreTotal: 1, needsGrading: false, graded: true });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid-argument" });
+    expect(updated).toEqual({});
   });
 
   it("validates a signed Firebase token before route handling", async () => {

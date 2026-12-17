@@ -174,16 +174,30 @@ class SessionSubmission {
       this.distanceMeters,
       this.score,
       this.scoreTotal,
+      this.autoScore,
+      this.autoTotal,
+      this.writtenTotal = 0,
+      this.writtenScore,
       this.answers = const [],
       this.needsGrading = false,
+      this.answeredCount,
+      this.expired = false,
       this.submittedAt});
   final String id, name, studentId, status;
   final String recordId;
   final double? distanceMeters;
   final int? score;
   final int? scoreTotal;
+  final int? autoScore;
+  final int? autoTotal;
+  final int writtenTotal;
+  final int? writtenScore;
   final List<Object?> answers;
   final bool needsGrading;
+  final int? answeredCount;
+
+  /// True when the countdown ran out and only the answered questions counted.
+  final bool expired;
   final DateTime? submittedAt;
 }
 

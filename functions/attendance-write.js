@@ -35,6 +35,9 @@ async function createAttendanceRecord(
 
     const profileData = profile.data() || {};
     const memberData = member.data() || {};
+    const scoreFields = score === null || score === undefined
+      ? {}
+      : typeof score === "object" ? score : {score};
     transaction.create(recordRef, {
       sessionId: session.id,
       classId: session.classId,
@@ -45,7 +48,7 @@ async function createAttendanceRecord(
       mode: session.mode,
       status: "present",
       distanceMeters,
-      ...(score === null ? {} : {score}),
+      ...scoreFields,
       submittedAt: FieldValue.serverTimestamp(),
     });
     return {created: true};

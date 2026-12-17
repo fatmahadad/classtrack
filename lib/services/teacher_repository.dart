@@ -421,9 +421,8 @@ class TeacherRepository {
           'Firebase is not configured yet. Connect Firebase before saving a quiz.');
     }
     final firestore = FirebaseFirestore.instance;
-    if (assignmentFormat && !isValidAssignmentQuiz(questions)) {
-      throw Exception(
-          'Assignment quizzes must contain exactly five complete multiple-choice questions.');
+    if (!isValidQuiz(questions)) {
+      throw Exception('Complete every question before saving the quiz.');
     }
     final classRef = _classes.doc(classId);
     final ref = firestore.collection('quizzes').doc();
@@ -507,9 +506,8 @@ class TeacherRepository {
             : <QuizQuestion>[];
         if (quizData?['format'] != 'assignment-five-mcq' ||
             quizData?['classId'] != classroom.id ||
-            !isValidAssignmentQuiz(questions)) {
-          throw Exception(
-              'Save a valid five-question assignment quiz before starting.');
+            !isValidQuiz(questions)) {
+          throw Exception('Save a complete assignment quiz before starting.');
         }
       }
       transaction.set(ref, values);
@@ -736,8 +734,14 @@ class TeacherRepository {
       distanceMeters: (data['distanceMeters'] as num?)?.toDouble(),
       score: (data['score'] as num?)?.toInt(),
       scoreTotal: (data['scoreTotal'] as num?)?.toInt(),
+      autoScore: (data['autoScore'] as num?)?.toInt(),
+      autoTotal: (data['autoTotal'] as num?)?.toInt(),
+      writtenTotal: (data['writtenTotal'] as num?)?.toInt() ?? 0,
+      writtenScore: (data['writtenScore'] as num?)?.toInt(),
       answers: List<Object?>.from(data['answers'] as List? ?? const []),
       needsGrading: data['needsGrading'] as bool? ?? false,
+      answeredCount: (data['answeredCount'] as num?)?.toInt(),
+      expired: data['expired'] as bool? ?? false,
       submittedAt: time is Timestamp ? time.toDate() : null,
     );
   }
@@ -756,6 +760,9 @@ class TeacherRepository {
         .toList();
   }
 
+  /// Saves the teacher's mark for the written questions of one submission.
+  /// [score] is the mark for the written part only; the auto-graded part
+  /// already counts on the record.
   Future<void> gradeQuiz({
     required String sessionId,
     required String studentUid,

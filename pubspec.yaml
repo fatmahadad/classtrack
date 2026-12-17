@@ -42,3 +42,6 @@ flutter_launcher_icons:
 
 flutter:
   uses-material-design: true
+  # Poppins ships with the app so the theme never waits on a font download.
+  assets:
+    - assets/google_fonts/

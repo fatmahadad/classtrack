@@ -63,9 +63,8 @@ export async function startQuiz(
       (typeof quiz.classId === "string" && quiz.classId !== session.classId)) {
     throw new WorkerHttpError("failed-precondition", "The quiz is unavailable.");
   }
-  if (session.assignmentQuiz === true &&
-      (quiz.format !== "assignment-five-mcq" || !isFiveMcq(quiz.questions))) {
-    throw new WorkerHttpError("failed-precondition", "This assignment quiz must contain exactly five multiple-choice questions.");
+  if (!isValidQuizQuestions(quiz.questions)) {
+    throw new WorkerHttpError("failed-precondition", "The quiz questions are unavailable.");
   }
   const distance = distanceMeters(latitude, longitude, session.latitude, session.longitude);
   if (distance > session.radiusMeters + accuracyMeters) {
@@ -92,16 +91,34 @@ export async function startQuiz(
   return { status: "opened" };
 }
 
-function isFiveMcq(questions: unknown[]): boolean {
-  return questions.length === 5 && questions.every((question) => {
+/**
+ * A quiz is valid when it has at least one question and every question is
+ * complete for its own type. The teacher chooses how many questions a quiz
+ * has and which types they are; the assignment format only defaults to five
+ * multiple-choice questions.
+ */
+function isValidQuizQuestions(questions: unknown[]): boolean {
+  if (questions.length === 0) return false;
+  return questions.every((question) => {
     if (!question || typeof question !== "object") return false;
     const value = question as Record<string, unknown>;
-    return (value.type === undefined || value.type === "multipleChoice") &&
-      typeof value.question === "string" && value.question.trim() !== "" &&
-      Array.isArray(value.options) && value.options.length === 4 &&
-      value.options.every((option) => typeof option === "string" && option.trim() !== "") &&
-      typeof value.correctIndex === "number" && Number.isInteger(value.correctIndex) &&
-      value.correctIndex >= 0 && value.correctIndex < 4;
+    const type = value.type === undefined ? "multipleChoice" : value.type;
+    if (type === "multipleChoice") {
+      const options = value.options;
+      return Array.isArray(options) && options.length >= 2 &&
+        options.every((option) => typeof option === "string" && option.trim() !== "") &&
+        Number.isInteger(value.correctIndex) &&
+        (value.correctIndex as number) >= 0 &&
+        (value.correctIndex as number) < options.length;
+    }
+    if (type === "trueFalse") {
+      return value.correctAnswer === true || value.correctAnswer === false ||
+        value.correctAnswer === "true" || value.correctAnswer === "false";
+    }
+    if (type === "definition") {
+      return typeof value.correctAnswer === "string" && value.correctAnswer.trim() !== "";
+    }
+    return false;
   });
 }
 

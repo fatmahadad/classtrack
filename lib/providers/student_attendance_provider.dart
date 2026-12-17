@@ -61,8 +61,9 @@ class StudentAttendanceProvider extends ChangeNotifier {
 
   Future<StudentAttendanceOutcome> submitQuiz(
     String sessionId,
-    List<Object?> answers,
-  ) async {
+    List<Object?> answers, {
+    bool expired = false,
+  }) async {
     final currentPosition = position;
     if (currentPosition == null) {
       return StudentAttendanceOutcome(
@@ -77,6 +78,7 @@ class StudentAttendanceProvider extends ChangeNotifier {
         sessionId: sessionId,
         answers: List<Object?>.unmodifiable(answers),
         position: currentPosition,
+        expired: expired,
       );
     } finally {
       submitting = false;

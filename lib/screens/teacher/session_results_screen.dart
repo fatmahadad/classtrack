@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_localizations.dart';
+import '../../core/utils/assignment_quiz_validator.dart';
 import '../../models/teacher_models.dart';
 import '../../services/teacher_repository.dart';
 import '../../services/csv_file_exporter.dart';
@@ -224,13 +225,13 @@ class _SessionResultsScreenState extends State<SessionResultsScreen> {
                                 student: shown[index].student,
                                 record: shown[index].record,
                                 quiz: data.session.mode == SessionMode.quiz,
-                                onGrade:
-                                    shown[index].record?.needsGrading == true
-                                        ? () => _gradeSubmission(
-                                              data.session,
-                                              shown[index].record!,
-                                            )
-                                        : null))),
+                                questionTotal: data.questions.length,
+                                onMark: shown[index].record != null &&
+                                        data.session.mode == SessionMode.quiz &&
+                                        hasWrittenQuestions(data.questions)
+                                    ? () => _markSubmission(data.session,
+                                        shown[index].record!, data.questions)
+                                    : null))),
               ]);
             }),
       );
@@ -259,6 +260,8 @@ class _SessionResultsScreenState extends State<SessionResultsScreen> {
           'Status',
           'Distance (m)',
           'Quiz score',
+          'Written mark',
+          'Written total',
           'Submitted at',
         ],
       ];
@@ -273,6 +276,8 @@ class _SessionResultsScreenState extends State<SessionResultsScreen> {
           status,
           record?.distanceMeters?.toStringAsFixed(1) ?? '',
           record?.score?.toString() ?? '',
+          record?.writtenScore?.toString() ?? '',
+          record?.writtenTotal.toString() ?? '',
           record?.submittedAt?.toIso8601String() ?? ''
         ];
         rows.add(fields);
@@ -298,14 +303,40 @@ class _SessionResultsScreenState extends State<SessionResultsScreen> {
     }
   }
 
-  Future<void> _gradeSubmission(
+  /// Opens the marking sheet for the written questions of one submission.
+  ///
+  /// Only the written part is marked here: the multiple-choice and true/false
+  /// answers were graded when the student submitted, and their points already
+  /// count on the record.
+  Future<void> _markSubmission(
     AttendanceSession session,
     SessionSubmission record,
+    List<QuizQuestion> questions,
   ) async {
+    final writtenIndexes = [
+      for (var index = 0; index < questions.length; index++)
+        if (questions[index].type == QuizQuestionType.definition) index
+    ];
+    if (writtenIndexes.isEmpty) return;
+    final mark = await showDialog<int>(
+      context: context,
+      builder: (_) => _MarkDialog(
+        studentName: record.name,
+        questions: [for (final index in writtenIndexes) questions[index]],
+        answers: [
+          for (final index in writtenIndexes)
+            index < record.answers.length ? record.answers[index] : null
+        ],
+        initialMark: record.writtenScore,
+        maxMark: writtenIndexes.length,
+      ),
+    );
+    if (mark == null || !mounted) return;
     try {
       await context.read<TeacherRepository>().gradeQuiz(
             sessionId: session.id,
             studentUid: record.id,
+            score: mark,
           );
       if (mounted) _retry();
     } catch (error) {
@@ -341,11 +372,13 @@ class _ResultTile extends StatelessWidget {
       {required this.student,
       required this.record,
       required this.quiz,
-      this.onGrade});
+      this.questionTotal,
+      this.onMark});
   final ClassStudent student;
   final SessionSubmission? record;
   final bool quiz;
-  final VoidCallback? onGrade;
+  final int? questionTotal;
+  final VoidCallback? onMark;
   @override
   Widget build(BuildContext context) {
     final status = record?.status ?? 'absent';
@@ -363,11 +396,15 @@ class _ResultTile extends StatelessWidget {
     if (status == 'rejected' && record?.distanceMeters != null) {
       detail.add('${record!.distanceMeters!.round()} m away');
     }
+    final total = record?.scoreTotal ?? questionTotal;
     if (quiz && record?.score != null) {
-      detail.add('Score ${record!.score}/${record!.scoreTotal ?? 5}');
+      detail.add('Score ${record!.score}/${total ?? '?'}');
     }
-    if (record?.needsGrading == true) {
-      detail.add('Written answers awaiting grade');
+    final submission = record;
+    if (quiz && submission != null && submission.writtenTotal > 0) {
+      detail.add(submission.writtenScore == null
+          ? '${submission.writtenTotal} written awaiting your mark'
+          : 'Written ${submission.writtenScore}/${submission.writtenTotal}');
     }
     if (record?.submittedAt != null) {
       detail.add(
@@ -384,11 +421,15 @@ class _ResultTile extends StatelessWidget {
             title: Text(student.name,
                 style: const TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text(detail.join(' · ')),
-            trailing: onGrade != null
-                ? IconButton(
-                    tooltip: 'Automatically grade written answers',
-                    onPressed: onGrade,
-                    icon: const Icon(Icons.rate_review_outlined),
+            trailing: onMark != null
+                ? TextButton.icon(
+                    onPressed: onMark,
+                    icon: Icon(
+                        record?.needsGrading == true
+                            ? Icons.rate_review_outlined
+                            : Icons.edit_outlined,
+                        size: 18),
+                    label: Text(record?.needsGrading == true ? 'Mark' : 'Edit'),
                   )
                 : Container(
                     padding:
@@ -401,5 +442,118 @@ class _ResultTile extends StatelessWidget {
                             color: color,
                             fontSize: 11,
                             fontWeight: FontWeight.w700)))));
+  }
+}
+
+/// Shows each written question with the student's answer and collects the
+/// teacher's mark for the written part.
+class _MarkDialog extends StatefulWidget {
+  const _MarkDialog({
+    required this.studentName,
+    required this.questions,
+    required this.answers,
+    required this.initialMark,
+    required this.maxMark,
+  });
+  final String studentName;
+  final List<QuizQuestion> questions;
+  final List<Object?> answers;
+  final int? initialMark;
+  final int maxMark;
+
+  @override
+  State<_MarkDialog> createState() => _MarkDialogState();
+}
+
+class _MarkDialogState extends State<_MarkDialog> {
+  late final TextEditingController _mark =
+      TextEditingController(text: widget.initialMark?.toString() ?? '');
+  String? _error;
+
+  @override
+  void dispose() {
+    _mark.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final value = int.tryParse(_mark.text.trim());
+    if (value == null || value < 0 || value > widget.maxMark) {
+      setState(() => _error = 'Enter a mark from 0 to ${widget.maxMark}.');
+      return;
+    }
+    Navigator.of(context).pop(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: Text('Mark written answers'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(widget.studentName,
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(
+                'Multiple-choice and true/false answers are already scored. '
+                'Give a mark out of ${widget.maxMark} for the written answers.',
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.hintColor),
+              ),
+              const SizedBox(height: 14),
+              for (var index = 0; index < widget.questions.length; index++) ...[
+                Text(widget.questions[index].question,
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: .45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    (widget.answers[index] as String?)?.trim().isNotEmpty == true
+                        ? widget.answers[index] as String
+                        : 'No answer',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                        fontStyle: widget.answers[index] == null
+                            ? FontStyle.italic
+                            : FontStyle.normal),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              TextField(
+                controller: _mark,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: 'Mark out of ${widget.maxMark}',
+                  border: const OutlineInputBorder(),
+                  errorText: _error,
+                ),
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+        FilledButton(onPressed: _save, child: const Text('Save mark')),
+      ],
+    );
   }
 }

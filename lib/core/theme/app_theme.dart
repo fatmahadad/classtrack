@@ -28,6 +28,7 @@ class AppTheme {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           titleTextStyle: TextStyle(
+              fontFamily: 'Poppins',
               fontSize: 20,
               fontWeight: FontWeight.w700,
               color: scheme.onSurface)),

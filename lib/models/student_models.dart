@@ -84,15 +84,32 @@ class StudentAttendanceOutcome {
     this.distanceMeters,
     this.score,
     this.scoreTotal,
+    this.autoScore,
+    this.autoTotal,
+    this.writtenTotal = 0,
+    this.writtenScore,
     this.needsGrading = false,
+    this.answeredCount,
+    this.expired = false,
     this.message,
   });
 
   final String status;
   final double? distanceMeters;
+
+  /// Points that count now: the auto-graded part, plus the written part once
+  /// the teacher has marked it.
   final int? score;
   final int? scoreTotal;
+  final int? autoScore;
+  final int? autoTotal;
+  final int writtenTotal;
+  final int? writtenScore;
   final bool needsGrading;
+  final int? answeredCount;
+
+  /// True when the countdown ran out and only the answered questions counted.
+  final bool expired;
   final String? message;
 
   bool get isPresent => status == 'present';

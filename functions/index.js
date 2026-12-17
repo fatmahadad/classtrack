@@ -88,12 +88,6 @@ exports.submitPunchIn = onCall(async (request) => {
 exports.submitQuizAttendance = onCall(async (request) => {
   const uid = requireAuth(request);
   const input = requireLocationInput(request.data);
-  const answers = request.data?.answers;
-  if (!Array.isArray(answers) || answers.length !== 5 ||
-      answers.some((answer) => !Number.isInteger(answer) || answer < 0 || answer > 3)) {
-    throw new HttpsError("invalid-argument", "Five valid quiz answers are required.");
-  }
-
   const session = await loadActiveSession(request.data?.sessionId);
   if (session.mode !== "quiz" || !session.quizId) {
     throw new HttpsError("failed-precondition", "This session is not a quiz.");
@@ -101,22 +95,23 @@ exports.submitQuizAttendance = onCall(async (request) => {
   const membership = await requireEnrollment(session.classId, uid);
   const quizSnapshot = await db.collection("quizzes").doc(session.quizId).get();
   const questions = quizSnapshot.data()?.questions;
-  const quizData = quizSnapshot.data();
-  if (!quizSnapshot.exists || !Array.isArray(questions) || questions.length !== 5) {
+  if (!quizSnapshot.exists || !Array.isArray(questions) || questions.length === 0 ||
+      !isValidQuizQuestions(questions)) {
     throw new HttpsError("failed-precondition", "The quiz is unavailable.");
   }
-  if (session.assignmentQuiz === true &&
-      (quizData.format !== "assignment-five-mcq" || questions.some((question) =>
-        !question || typeof question.question !== "string" || !question.question.trim() ||
-        (question.type !== undefined && question.type !== "multipleChoice") ||
-        !Array.isArray(question.options) || question.options.length !== 4 ||
-        question.options.some((option) => typeof option !== "string" || !option.trim()) ||
-        !Number.isInteger(question.correctIndex) || question.correctIndex < 0 || question.correctIndex > 3))) {
-    throw new HttpsError("failed-precondition", "This assignment quiz must contain exactly five multiple-choice questions.");
-  }
-
-  const score = questions.reduce((total, question, index) =>
-    total + (question.correctIndex === answers[index] ? 1 : 0), 0);
+  // A submission made while the quiz is running answers every question; one
+  // that arrives as the countdown ends carries only the answers given.
+  const answers = validateQuizAnswers(request.data?.answers, questions,
+    request.data?.expired === true);
+  const answeredCount = answers.filter((answer) => answer !== null).length;
+  const autoTotal = questions.filter((question) => questionType(question) !== "definition").length;
+  const writtenTotal = questions.length - autoTotal;
+  const autoScore = questions.reduce((total, question, index) =>
+    questionType(question) === "definition"
+      ? total
+      : total + (isCorrectAnswer(question, answers[index]) ? 1 : 0), 0);
+  const needsGrading = writtenTotal > 0;
+  const score = autoScore;
   const distanceMeters = distance(
     input.latitude,
     input.longitude,
@@ -128,13 +123,103 @@ exports.submitQuizAttendance = onCall(async (request) => {
     throw new HttpsError("permission-denied", "You are outside the attendance area.");
   }
 
-  const record = await createRecord(session, uid, distanceMeters, score);
+  const record = await createRecord(session, uid, distanceMeters, {
+    score,
+    scoreTotal: questions.length,
+    autoScore,
+    autoTotal,
+    writtenTotal,
+    writtenScore: null,
+    needsGrading,
+    answers,
+    answeredCount,
+    expired: request.data?.expired === true,
+  });
   return {
     status: record.created ? "present" : "already-recorded",
     distanceMeters,
     score,
+    scoreTotal: questions.length,
+    autoScore,
+    autoTotal,
+    writtenTotal,
+    writtenScore: null,
+    needsGrading,
+    answeredCount,
+    expired: request.data?.expired === true,
   };
 });
+
+/** A quiz needs at least one question and every question must be gradeable. */
+function isValidQuizQuestions(questions) {
+  return questions.length > 0 && questions.every((question) => {
+    if (!question || typeof question !== "object") return false;
+    const type = question.type === undefined ? "multipleChoice" : question.type;
+    if (type === "multipleChoice") {
+      return Array.isArray(question.options) && question.options.length >= 2 &&
+        question.options.every((option) => typeof option === "string" && option.trim() !== "") &&
+        Number.isInteger(question.correctIndex) &&
+        question.correctIndex >= 0 && question.correctIndex < question.options.length;
+    }
+    if (type === "trueFalse") {
+      return question.correctAnswer === true || question.correctAnswer === false ||
+        question.correctAnswer === "true" || question.correctAnswer === "false";
+    }
+    if (type === "definition") {
+      return typeof question.correctAnswer === "string" && question.correctAnswer.trim() !== "";
+    }
+    return false;
+  });
+}
+
+function questionType(question) {
+  const type = question?.type;
+  return type === "trueFalse" || type === "definition" ? type : "multipleChoice";
+}
+
+function isCorrectAnswer(question, answer) {
+  const type = questionType(question);
+  if (type === "trueFalse") return String(answer) === String(question.correctAnswer);
+  return question.correctIndex === answer;
+}
+
+/** Validates the submitted answers; unanswered slots are only allowed when the
+ * countdown ran out, and there must be at least one answer to record. */
+function validateQuizAnswers(value, questions, allowPartial) {
+  if (!Array.isArray(value) || value.length !== questions.length) {
+    throw new HttpsError("invalid-argument", "Answer every quiz question before submitting.");
+  }
+  const answers = value.map((answer, index) => {
+    if (answer === null || answer === undefined) {
+      if (!allowPartial) {
+        throw new HttpsError("invalid-argument", "Answer every quiz question before submitting.");
+      }
+      return null;
+    }
+    const type = questionType(questions[index]);
+    if (type === "multipleChoice") {
+      if (!Number.isInteger(answer) || answer < 0 ||
+          answer >= questions[index].options.length) {
+        throw new HttpsError("invalid-argument", "Choose a valid option for each question.");
+      }
+      return answer;
+    }
+    if (type === "trueFalse") {
+      if (typeof answer !== "boolean") {
+        throw new HttpsError("invalid-argument", "Answer each true-or-false question.");
+      }
+      return answer;
+    }
+    if (typeof answer !== "string" || !answer.trim()) {
+      throw new HttpsError("invalid-argument", "Enter an answer for each definition question.");
+    }
+    return answer.trim();
+  });
+  if (allowPartial && answers.every((answer) => answer === null)) {
+    throw new HttpsError("invalid-argument", "No answers were submitted before the time ran out.");
+  }
+  return answers;
+}
 
 function requireAuth(request) {
   if (!request.auth) {

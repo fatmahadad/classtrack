@@ -25,18 +25,39 @@ function store(quiz: Record<string, unknown>) {
   };
 }
 
-describe('startQuiz assignment validation', () => {
+describe('startQuiz quiz validation', () => {
   const request = {sessionId: 'session', latitude: 30, longitude: 31, accuracyMeters: 0};
 
-  it('opens an assignment quiz only when it is five MCQ', async () => {
+  it('opens an assignment quiz that is the default five multiple choice', async () => {
     const firestore = store({classId: 'class', format: 'assignment-five-mcq', questions: fiveMcq});
     await expect(startQuiz(request, 'student', firestore, now)).resolves.toEqual({status: 'opened'});
   });
 
-  it('rejects an invalid assignment quiz before creating an attempt', async () => {
-    const firestore = store({classId: 'class', format: 'assignment-five-mcq', questions: fiveMcq.slice(1)});
+  it('opens a quiz with more questions of mixed types', async () => {
+    const questions = [
+      ...fiveMcq,
+      {question: 'True or false?', type: 'trueFalse', correctAnswer: 'true'},
+      {question: 'Write it', type: 'definition', correctAnswer: 'osmosis'},
+      {question: 'One more', options: ['A', 'B'], correctIndex: 1},
+    ];
+    const firestore = store({classId: 'class', format: 'assignment-five-mcq', questions});
+    await expect(startQuiz(request, 'student', firestore, now)).resolves.toEqual({status: 'opened'});
+  });
+
+  it('rejects an incomplete question before creating an attempt', async () => {
+    const firestore = store({
+      classId: 'class',
+      format: 'assignment-five-mcq',
+      questions: [...fiveMcq, {question: 'Write it', type: 'definition'}],
+    });
     await expect(startQuiz(request, 'student', firestore, now))
       .rejects.toMatchObject({code: 'failed-precondition'});
     expect(firestore.createDocumentIfClassOpen).not.toHaveBeenCalled();
+  });
+
+  it('rejects a quiz with no questions', async () => {
+    const firestore = store({classId: 'class', format: 'assignment-five-mcq', questions: []});
+    await expect(startQuiz(request, 'student', firestore, now))
+      .rejects.toMatchObject({code: 'failed-precondition'});
   });
 });

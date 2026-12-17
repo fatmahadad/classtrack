@@ -835,6 +835,7 @@ class StudentRepository {
     required String sessionId,
     required List<Object?> answers,
     required Position position,
+    bool expired = false,
   }) async {
     if (!firebaseReady) {
       throw Exception(
@@ -862,6 +863,7 @@ class StudentRepository {
         'latitude': position.latitude,
         'longitude': position.longitude,
         'accuracyMeters': position.accuracy,
+        if (expired) 'expired': true,
       }),
     );
     final data = jsonDecode(response.body);
@@ -884,7 +886,13 @@ class StudentRepository {
       distanceMeters: (result['distanceMeters'] as num?)?.toDouble(),
       score: (result['score'] as num?)?.toInt(),
       scoreTotal: (result['scoreTotal'] as num?)?.toInt(),
+      autoScore: (result['autoScore'] as num?)?.toInt(),
+      autoTotal: (result['autoTotal'] as num?)?.toInt(),
+      writtenTotal: (result['writtenTotal'] as num?)?.toInt() ?? 0,
+      writtenScore: (result['writtenScore'] as num?)?.toInt(),
       needsGrading: result['needsGrading'] as bool? ?? false,
+      answeredCount: (result['answeredCount'] as num?)?.toInt(),
+      expired: result['expired'] as bool? ?? false,
       message: status == 'already-recorded'
           ? (result['needsGrading'] == true
               ? 'You have already completed this quiz. The teacher will grade your written answers.'
