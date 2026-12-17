@@ -9,6 +9,7 @@ import '../../core/utils/user_facing_error.dart';
 import '../../models/teacher_models.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/teacher_repository.dart';
+import '../../widgets/join_qr.dart';
 import '../../widgets/app_states.dart';
 
 class TeacherClassesScreen extends StatefulWidget {
@@ -84,6 +85,7 @@ class _TeacherClassesScreenState extends State<TeacherClassesScreen> {
                           },
                           onLongPress: () => _manageClass(item),
                           onCopy: () => _copy(item.joinCode),
+                          onShowQr: () => _showJoinCode(item),
                           deletionJob: item.deleting
                               ? context
                                   .read<TeacherRepository>()
@@ -95,6 +97,36 @@ class _TeacherClassesScreenState extends State<TeacherClassesScreen> {
           },
         ),
       );
+
+  /// Shows the join code with the QR a student scans, and offers copy/share.
+  Future<void> _showJoinCode(TeacherClass item) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(item.name),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            JoinQrCard(joinCode: item.joinCode),
+          ]),
+        ),
+        actions: [
+          TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: item.joinCode));
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+              },
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy')),
+          FilledButton.icon(
+              onPressed: () => SharePlus.instance.share(ShareParams(
+                  text:
+                      'Join ${item.name} (${item.semester}) on ClassTrack. Code: ${item.joinCode}')),
+              icon: const Icon(Icons.share_outlined),
+              label: const Text('Share')),
+        ],
+      ),
+    );
+  }
 
   Future<void> _copy(String code) async {
     await Clipboard.setData(ClipboardData(text: code));
@@ -213,11 +245,12 @@ class _ClassCard extends StatelessWidget {
       required this.onTap,
       required this.onLongPress,
       required this.onCopy,
+      required this.onShowQr,
       this.deletionJob,
       this.onRetry,
       required this.onCompleted});
   final TeacherClass item;
-  final VoidCallback onTap, onCopy;
+  final VoidCallback onTap, onCopy, onShowQr;
   final VoidCallback onLongPress;
   final Stream<ClassDeletionJob?>? deletionJob;
   final VoidCallback? onRetry;
@@ -335,6 +368,11 @@ class _ClassCard extends StatelessWidget {
                     const Spacer(),
                     IconButton(
                         visualDensity: VisualDensity.compact,
+                        tooltip: 'Show join QR',
+                        onPressed: onShowQr,
+                        icon: const Icon(Icons.qr_code_2, size: 21)),
+                    IconButton(
+                        visualDensity: VisualDensity.compact,
                         tooltip: 'Copy join code',
                         onPressed: onCopy,
                         icon: const Icon(Icons.copy_outlined, size: 19))
@@ -378,16 +416,14 @@ class _CreateClassScreenState extends State<CreateClassScreen> {
                 icon: const Icon(Icons.celebration_outlined,
                     color: AppConstants.primary, size: 34),
                 title: const Text('Class created'),
-                content: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('Share this code with students to join ${item.name}.'),
-                  const SizedBox(height: 16),
-                  SelectableText(item.joinCode,
-                      style: const TextStyle(
-                          fontSize: 28,
-                          letterSpacing: 4,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.primary))
-                ]),
+                content: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text('Share this code or show the QR so students can join '
+                        '${item.name}.'),
+                    const SizedBox(height: 16),
+                    JoinQrCard(joinCode: item.joinCode),
+                  ]),
+                ),
                 actions: [
                   TextButton.icon(
                       onPressed: () async {

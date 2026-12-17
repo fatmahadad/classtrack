@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:classtrack/core/theme/app_theme.dart';
 import 'package:classtrack/models/teacher_models.dart';
+import 'package:classtrack/widgets/join_qr.dart';
 import 'package:classtrack/widgets/quiz_question_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -141,6 +142,40 @@ void main() {
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('goldens/quiz_written_answer_phone.png'),
+    );
+  });
+
+  testWidgets('join QR dialog on a phone', (tester) async {
+    tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      home: Scaffold(
+        appBar: AppBar(
+            title: const Text('Software Engineering',
+                style: TextStyle(
+                    fontFamily: 'Poppins',
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700))),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Share this code or show the QR so students can join.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontFamily: 'Poppins', fontSize: 14)),
+              const SizedBox(height: 16),
+              const JoinQrCard(joinCode: 'N6WTUZ'),
+            ]),
+          ),
+        ),
+      ),
+    ));
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/join_qr_phone.png'),
     );
   });
 }

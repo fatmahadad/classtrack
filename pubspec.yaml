@@ -28,6 +28,7 @@ dependencies:
   excel: ^4.0.6
   file_picker: ^11.0.3
   mobile_scanner: ^7.5.0
+  qr_flutter: ^4.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

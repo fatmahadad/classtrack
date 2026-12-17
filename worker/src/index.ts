@@ -7,11 +7,12 @@ import { gradeQuiz } from "./grade-quiz";
 import { getQuizStatus } from "./quiz-status";
 import { deleteAttendanceRecord } from "./delete-attendance-record";
 import { notifyStudentsWhenSessionStarts } from "./notify-session-started";
+import { deleteClass } from "./delete-class";
 import { isWorkerHttpError, WorkerHttpError } from "./errors";
 
 export { Env };
 
-type ApiRoute = "/api/getServerTime" | "/api/submitPunchIn" | "/api/submitQuizAttendance" | "/api/startQuiz" | "/api/gradeQuiz" | "/api/quizStatus" | "/api/deleteAttendanceRecord" | "/api/notifySessionStarted";
+type ApiRoute = "/api/getServerTime" | "/api/submitPunchIn" | "/api/submitQuizAttendance" | "/api/startQuiz" | "/api/gradeQuiz" | "/api/quizStatus" | "/api/deleteAttendanceRecord" | "/api/deleteClass" | "/api/notifySessionStarted";
 type FirebaseClaims = {
   userId: string;
   aud: string;
@@ -32,6 +33,7 @@ const routes = new Set<ApiRoute>([
   "/api/gradeQuiz",
   "/api/quizStatus",
   "/api/deleteAttendanceRecord",
+  "/api/deleteClass",
   "/api/notifySessionStarted",
 ]);
 
@@ -41,7 +43,7 @@ export type WorkerDependencies = {
     Partial<Pick<FirestoreRestClient, "listDocuments" | "updateDocumentIfClassOpen" |
       "deleteDocumentIfClassOpen" | "updateDocument" | "getDocumentSnapshot" |
       "createDocumentIfAbsent" | "completeDeletionRequestIfRecordAbsent" |
-      "updateDocumentIfVersion">>;
+      "updateDocumentIfVersion" | "deleteDocument">>;
 };
 
 export default {
@@ -188,6 +190,25 @@ export async function fetchWithDependencies(
             "updateDocumentIfVersion">,
         );
         return json(result, result.status === "superseded" ? 409 : 200);
+      } catch (error) {
+        return workerErrorResponse(error);
+      }
+    }
+
+    if (route === "/api/deleteClass") {
+      try {
+        const input = await parseRequestBody(request);
+        const firestore = dependencies.firestore ?? new FirestoreRestClient(env);
+        if (!firestore.updateDocument || !firestore.deleteDocument) {
+          throw new WorkerHttpError("internal", "Class deletion storage is unavailable.");
+        }
+        const result = await deleteClass(
+          input,
+          claims.userId,
+          firestore as Pick<FirestoreRestClient,
+            "getDocument" | "updateDocument" | "deleteDocument" | "listDocuments">,
+        );
+        return json(result, 200);
       } catch (error) {
         return workerErrorResponse(error);
       }

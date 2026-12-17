@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -163,16 +162,36 @@ class TeacherRepository {
     });
   }
 
+  /// Deletes the class through the Worker, which is the deployed backend.
+  ///
+  /// The class, its roster, sessions and quizzes go; accepted attendance
+  /// records stay on the students' history. Returns the job status.
   Future<String> deleteClass(String classId) async {
     if (!firebaseReady) {
       throw Exception(
           'Firebase is not configured. Connect Firebase and try again.');
     }
-    final response = await FirebaseFunctions.instance
-        .httpsCallable('requestClassDeletion')
-        .call<Map<String, dynamic>>({'classId': classId});
-    final status = response.data['status'] as String? ?? 'pending';
-    return status;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw Exception('Sign in again to delete this class.');
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) {
+      throw Exception('Could not get your authentication token.');
+    }
+    final response = await http.post(
+      Uri.parse(
+          'https://classtrack-worker.fatmahadad906.workers.dev/api/deleteClass'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'classId': classId}),
+    );
+    final data = jsonDecode(response.body);
+    if (response.statusCode == 200) {
+      return (data is Map ? data['status'] as String? : null) ?? 'completed';
+    }
+    final message = data is Map ? data['message'] as String? : null;
+    throw Exception(message ?? 'Could not delete the class. Please try again.');
   }
 
   Stream<ClassDeletionJob?> watchClassDeletion(String classId) {
@@ -551,21 +570,26 @@ class TeacherRepository {
   String? _firebaseErrorCode(Object error) =>
       error is FirebaseException ? error.code : null;
 
+  /// The backend clock, so a session's expiry does not depend on the phone's
+  /// clock. Read from the Worker, which is the deployed backend; the device
+  /// clock is only a fallback when the Worker cannot be reached.
   Future<DateTime> _serverNow() async {
     if (!firebaseReady) return DateTime.now();
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('getServerTime')
-          .call();
-      final data = response.data;
-      if (data is Map && data['serverTimeMillis'] is num) {
+      final response = await http.post(
+        Uri.parse(
+            'https://classtrack-worker.fatmahadad906.workers.dev/api/getServerTime'),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode(const <String, Object>{}),
+      );
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data is Map &&
+          data['serverTimeMillis'] is num) {
         return DateTime.fromMillisecondsSinceEpoch(
           (data['serverTimeMillis'] as num).round(),
           isUtc: true,
         ).toLocal();
       }
-    } on FirebaseFunctionsException {
-      // Existing sessions remain server-validated if this helper is absent.
     } catch (_) {
       // Preserve session creation when the clock helper is temporarily down.
     }
