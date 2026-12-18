@@ -55,7 +55,6 @@ class DefaultFirebaseOptions {
     messagingSenderId: '580078809624',
     projectId: 'classtrack-25a36',
     authDomain: 'classtrack-25a36.firebaseapp.com',
-    storageBucket: 'classtrack-25a36.firebasestorage.app',
     measurementId: 'G-QGELLLVVK5',
   );
 
@@ -64,6 +63,5 @@ class DefaultFirebaseOptions {
     appId: '1:580078809624:android:1faac9dec426c08882496d',
     messagingSenderId: '580078809624',
     projectId: 'classtrack-25a36',
-    storageBucket: 'classtrack-25a36.firebasestorage.app',
   );
 }
