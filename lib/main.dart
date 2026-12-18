@@ -8,13 +8,10 @@ import 'core/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
-import 'providers/classroom_provider.dart';
 import 'providers/student_attendance_provider.dart';
 import 'providers/locale_provider.dart';
 import 'providers/theme_provider.dart';
 import 'services/auth_service.dart';
-import 'services/attendance_service.dart';
-import 'services/classroom_repository.dart';
 import 'services/location_service.dart';
 import 'services/teacher_repository.dart';
 import 'services/student_repository.dart';
@@ -46,15 +43,6 @@ class ClassTrackApp extends StatelessWidget {
             ChangeNotifierProvider(
                 create: (_) =>
                     AuthProvider(AuthService(firebaseReady: firebaseReady))),
-            Provider(
-                create: (_) =>
-                    ClassroomRepository(firebaseReady: firebaseReady)),
-            ProxyProvider<ClassroomRepository, AttendanceService>(
-                update: (_, repo, previous) =>
-                    previous ?? AttendanceService(repo)),
-            ProxyProvider<ClassroomRepository, ClassroomProvider>(
-                update: (_, repo, previous) =>
-                    previous ?? ClassroomProvider(repo)),
             Provider(
                 create: (_) => LocationService(firebaseReady: firebaseReady)),
             Provider(
