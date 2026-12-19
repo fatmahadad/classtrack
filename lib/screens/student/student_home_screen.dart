@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth, User;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -39,6 +40,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     final user = context.read<AuthProvider>().user;
     if (user == null) throw Exception('Sign in again to view your dashboard.');
     final repository = context.read<StudentRepository>();
+    if (repository.firebaseReady) {
+      // The profile can be ready before Firebase Auth has emitted this session.
+      final auth = FirebaseAuth.instance;
+      final signedInUser = await auth
+          .authStateChanges()
+          .where((account) => account?.uid == user.id)
+          .cast<User>()
+          .timeout(const Duration(seconds: 10))
+          .first;
+      await signedInUser.getIdToken();
+    }
     final serverOffset = await repository.getServerTimeOffset();
     final result = await Future.wait([
       repository.getActiveSessions(user, serverOffset: serverOffset),
